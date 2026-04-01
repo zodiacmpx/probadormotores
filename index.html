@@ -1,0 +1,943 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import {
+  Zap,
+  Gauge,
+  RotateCw,
+  Magnet,
+  ArrowRightLeft,
+  CircleDot,
+  SlidersHorizontal,
+  Cpu,
+  Wind,
+  BookOpen,
+  Info,
+  Settings,
+} from "lucide-react";
+
+const motorTypes = {
+  pmdc: {
+    id: "pmdc",
+    name: "Imán permanente (PMDC)",
+    short: "PMDC",
+    color: "from-sky-500 to-cyan-400",
+    summary:
+      "Usa imanes permanentes en el estator. Es simple, eficiente y muy común en aplicaciones pequeñas y medianas.",
+    mechanism:
+      "El rotor recibe corriente por escobillas y conmutador. Al interactuar con el campo fijo de los imanes, se genera par de giro.",
+    connection:
+      "Solo se alimenta el inducido: la excitación de campo ya está dada por imanes permanentes.",
+    uses: ["Ventiladores", "Juguetes", "Elevavidrios", "Pequeña automatización"],
+    formulas: [
+      "Par ∝ Flujo × Corriente de armadura",
+      "Velocidad ≈ (Voltaje − IₐRₐ) / Flujo",
+      "Como el flujo es casi constante, la velocidad responde bien al voltaje",
+    ],
+  },
+  series: {
+    id: "series",
+    name: "Serie",
+    short: "Serie",
+    color: "from-orange-500 to-amber-400",
+    summary:
+      "El campo y el inducido están en serie, por lo que la misma corriente circula por ambos. Entrega un arranque muy potente.",
+    mechanism:
+      "Al aumentar la carga, aumenta la corriente. Eso eleva simultáneamente el flujo y el par, haciendo al motor muy fuerte al arranque.",
+    connection:
+      "Fuente → bobina de campo → inducido → retorno. Todo en una sola trayectoria de corriente.",
+    uses: ["Partida de vehículos", "Grúas", "Tracción", "Aplicaciones de alto torque"],
+    formulas: [
+      "Par ∝ Flujo × Corriente",
+      "En serie: Flujo aumenta con la corriente al menos al inicio",
+      "Muy alto par de arranque, pero la velocidad en vacío puede dispararse",
+    ],
+  },
+  shunt: {
+    id: "shunt",
+    name: "Paralelo / Shunt",
+    short: "Shunt",
+    color: "from-emerald-500 to-teal-400",
+    summary:
+      "La bobina de campo va en paralelo con el inducido. Mantiene una velocidad bastante estable ante cambios de carga.",
+    mechanism:
+      "El campo permanece casi constante porque recibe el voltaje completo por una rama aparte. Por eso el motor es estable y fácil de controlar.",
+    connection:
+      "La fuente alimenta dos ramas: una para el campo y otra para el inducido.",
+    uses: ["Cintas transportadoras", "Ventilación", "Tornos ligeros", "Sistemas que requieren velocidad uniforme"],
+    formulas: [
+      "Par ∝ Flujo × Corriente de armadura",
+      "Flujo casi constante → velocidad más constante",
+      "Buen compromiso entre control y desempeño",
+    ],
+  },
+  compound: {
+    id: "compound",
+    name: "Compuesto",
+    short: "Compuesto",
+    color: "from-fuchsia-500 to-pink-400",
+    summary:
+      "Combina un campo serie y uno shunt. Busca mezclar el alto torque de arranque con una velocidad más estable.",
+    mechanism:
+      "Una parte del campo se mantiene constante y otra crece con la corriente. Así obtiene respuesta fuerte sin perder tanto control.",
+    connection:
+      "Tiene una bobina de campo en paralelo y otra en serie con el inducido.",
+    uses: ["Ascensores", "Prensas", "Máquinas de carga variable", "Equipos industriales"],
+    formulas: [
+      "Par total depende del flujo combinado",
+      "Mejor arranque que shunt y mejor estabilidad que serie",
+      "Muy usado cuando se busca equilibrio operativo",
+    ],
+  },
+  separatelyExcited: {
+    id: "separatelyExcited",
+    name: "Excitación independiente",
+    short: "Exc. indep.",
+    color: "from-violet-500 to-indigo-400",
+    summary:
+      "El campo y el inducido se alimentan con fuentes separadas. Permite control preciso del flujo y de la velocidad.",
+    mechanism:
+      "Se puede variar el campo sin tocar la alimentación del inducido. Eso da flexibilidad para regular velocidad y par con más fineza.",
+    connection:
+      "Una fuente alimenta el inducido y otra, el campo.",
+    uses: ["Laboratorios", "Accionamientos de control fino", "Bancos de prueba", "Sistemas de regulación"],
+    formulas: [
+      "Velocidad se controla por voltaje de armadura y debilitamiento de campo",
+      "Gran capacidad de regulación",
+      "Ideal para estudio y control industrial clásico",
+    ],
+  },
+  bldc: {
+    id: "bldc",
+    name: "Brushless DC (BLDC)",
+    short: "BLDC",
+    color: "from-blue-600 to-violet-500",
+    summary:
+      "Usa electrónica de conmutación en vez de escobillas. Tiene menos desgaste, alta eficiencia y muy buen control.",
+    mechanism:
+      "El rotor lleva imanes y el estator bobinas conmutadas electrónicamente. El controlador decide qué fase energizar para mantener el giro.",
+    connection:
+      "Normalmente se conecta a un controlador electrónico y este conmuta las fases del estator.",
+    uses: ["Drones", "Vehículos eléctricos", "Discos duros", "Ventiladores premium"],
+    formulas: [
+      "Conmutación electrónica en fases",
+      "Alta eficiencia y menor mantenimiento",
+      "Control muy fino de velocidad y posición",
+    ],
+  },
+};
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function computeMetrics(type, voltage, load, field) {
+  const v = voltage;
+  const l = load / 100;
+  const f = field / 100;
+
+  switch (type) {
+    case "pmdc": {
+      const current = 1.1 + l * 5.4 + v * 0.08;
+      const torque = clamp(current * 1.3, 0, 15);
+      const speed = clamp(v * 105 - l * 2600, 120, 4200);
+      const eff = clamp(84 - l * 12 + v * 0.08, 58, 92);
+      return { current, torque, speed, eff, risk: l < 0.08 ? "Bajo" : "Normal" };
+    }
+    case "series": {
+      const current = 1.5 + l * 8.8 + v * 0.09;
+      const fluxBoost = 0.7 + current * 0.06;
+      const torque = clamp(current * fluxBoost * 0.82, 0, 26);
+      const speed = clamp(v * 98 - l * 2900 + (0.18 - l) * 1600, 180, 5200);
+      const eff = clamp(79 - l * 10, 52, 88);
+      return { current, torque, speed, eff, risk: l < 0.12 ? "Alto en vacío" : "Normal" };
+    }
+    case "shunt": {
+      const current = 1.0 + l * 4.8 + v * 0.07;
+      const torque = clamp(current * (0.9 + f * 0.4), 0, 16);
+      const speed = clamp(v * 100 - l * 900 - f * 280, 250, 3400);
+      const eff = clamp(82 - l * 7 + f * 1.8, 60, 91);
+      return { current, torque, speed, eff, risk: "Bajo" };
+    }
+    case "compound": {
+      const current = 1.2 + l * 6.3 + v * 0.07;
+      const torque = clamp(current * (1.15 + l * 0.65), 0, 20);
+      const speed = clamp(v * 99 - l * 1500 - f * 180, 220, 3800);
+      const eff = clamp(81 - l * 8 + f * 1.2, 58, 90);
+      return { current, torque, speed, eff, risk: l < 0.08 ? "Moderado" : "Bajo" };
+    }
+    case "separatelyExcited": {
+      const current = 0.9 + l * 5.1 + v * 0.065;
+      const torque = clamp(current * (0.8 + f * 0.75), 0, 18);
+      const speed = clamp(v * 102 - l * 1200 - f * 620 + 180, 260, 4300);
+      const eff = clamp(83 - l * 7 + f * 1.1, 60, 92);
+      return { current, torque, speed, eff, risk: "Bajo" };
+    }
+    case "bldc": {
+      const current = 0.8 + l * 4.9 + v * 0.06;
+      const torque = clamp(current * (0.95 + f * 0.25), 0, 19);
+      const speed = clamp(v * 112 - l * 1700 + 120, 400, 5200);
+      const eff = clamp(88 - l * 5 + f * 0.6, 72, 96);
+      return { current, torque, speed, eff, risk: "Bajo" };
+    }
+    default:
+      return { current: 0, torque: 0, speed: 0, eff: 0, risk: "-" };
+  }
+}
+
+function polarToCartesian(cx, cy, radius, angleDeg) {
+  const angleRad = ((angleDeg - 90) * Math.PI) / 180;
+  return {
+    x: cx + radius * Math.cos(angleRad),
+    y: cy + radius * Math.sin(angleRad),
+  };
+}
+
+function GaugeRing({ value, max, label, suffix, icon: Icon }) {
+  const pct = clamp(value / max, 0, 1);
+  const start = polarToCartesian(70, 70, 54, 0);
+  const end = polarToCartesian(70, 70, 54, pct * 270);
+  const largeArcFlag = pct * 270 > 180 ? 1 : 0;
+  const pathData = `M ${start.x} ${start.y} A 54 54 0 ${largeArcFlag} 1 ${end.x} ${end.y}`;
+
+  return (
+    <div className="rounded-3xl border border-white/10 bg-white/5 p-4 backdrop-blur-sm">
+      <div className="mb-3 flex items-center gap-2 text-sm text-slate-300">
+        <Icon className="h-4 w-4" />
+        <span>{label}</span>
+      </div>
+      <div className="flex items-center gap-4">
+        <svg viewBox="0 0 140 140" className="h-28 w-28 shrink-0">
+          <path
+            d="M 16 70 A 54 54 0 1 1 124 70"
+            fill="none"
+            stroke="rgba(255,255,255,0.10)"
+            strokeWidth="12"
+            strokeLinecap="round"
+          />
+          <path
+            d={pathData}
+            fill="none"
+            stroke="url(#grad)"
+            strokeWidth="12"
+            strokeLinecap="round"
+          />
+          <defs>
+            <linearGradient id="grad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor="#22d3ee" />
+              <stop offset="100%" stopColor="#8b5cf6" />
+            </linearGradient>
+          </defs>
+          <circle cx="70" cy="70" r="4" fill="rgba(255,255,255,0.7)" />
+        </svg>
+        <div>
+          <div className="text-3xl font-semibold text-white">
+            {typeof value === "number" ? value.toFixed(value > 50 ? 0 : 1) : value}
+            <span className="ml-1 text-base font-normal text-slate-400">{suffix}</span>
+          </div>
+          <div className="mt-1 text-sm text-slate-400">Respuesta visual instantánea del motor</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ConnectionDiagram({ type, currentLevel, voltage }) {
+  const stroke = 2.5;
+  const energetic = currentLevel > 5.5;
+  const pulseColor = energetic ? "#f59e0b" : "#38bdf8";
+
+  const AnimatedLine = ({ x1, y1, x2, y2 }) => (
+    <g>
+      <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="rgba(255,255,255,0.65)" strokeWidth={stroke} />
+      <motion.circle
+        r="3"
+        fill={pulseColor}
+        animate={{ cx: [x1, x2], cy: [y1, y2] }}
+        transition={{ repeat: Infinity, duration: 1.6, ease: "linear" }}
+      />
+    </g>
+  );
+
+  return (
+    <div className="rounded-3xl border border-white/10 bg-slate-950/70 p-4">
+      <div className="mb-3 flex items-center gap-2 text-sm text-slate-300">
+        <Cpu className="h-4 w-4" />
+        <span>Diagrama de conexión simplificado</span>
+      </div>
+      <svg viewBox="0 0 520 220" className="h-[260px] w-full">
+        <defs>
+          <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="rgba(56,189,248,0.22)" />
+            <stop offset="100%" stopColor="rgba(139,92,246,0.10)" />
+          </linearGradient>
+        </defs>
+        <rect x="0" y="0" width="520" height="220" rx="20" fill="url(#panel)" />
+
+        <rect x="28" y="72" width="78" height="70" rx="14" fill="rgba(15,23,42,0.95)" stroke="rgba(255,255,255,0.16)" />
+        <text x="67" y="96" textAnchor="middle" fill="white" fontSize="14" fontWeight="600">Fuente DC</text>
+        <text x="67" y="118" textAnchor="middle" fill="#94a3b8" fontSize="12">{voltage} V</text>
+        <text x="67" y="135" textAnchor="middle" fill="#94a3b8" fontSize="12">+ / −</text>
+
+        <rect x="385" y="62" width="102" height="90" rx="16" fill="rgba(15,23,42,0.95)" stroke="rgba(255,255,255,0.16)" />
+        <text x="436" y="89" textAnchor="middle" fill="white" fontSize="14" fontWeight="600">Inducido</text>
+        <text x="436" y="112" textAnchor="middle" fill="#94a3b8" fontSize="12">Rotor / armadura</text>
+        <circle cx="436" cy="125" r="13" fill="rgba(56,189,248,0.18)" stroke="rgba(56,189,248,0.65)" />
+        <motion.path
+          d="M 426 126 Q 436 112 446 126"
+          fill="none"
+          stroke="#f8fafc"
+          strokeWidth="1.8"
+          animate={{ rotate: [0, 360] }}
+          transition={{ repeat: Infinity, duration: 3, ease: "linear" }}
+          style={{ transformOrigin: "436px 125px" }}
+        />
+
+        {type === "pmdc" && (
+          <>
+            <rect x="215" y="48" width="110" height="44" rx="12" fill="rgba(15,23,42,0.95)" stroke="rgba(255,255,255,0.16)" />
+            <text x="270" y="75" textAnchor="middle" fill="white" fontSize="14">Imán N / S</text>
+            <AnimatedLine x1={106} y1={92} x2={385} y2={92} />
+            <AnimatedLine x1={487} y1={122} x2={106} y2={122} />
+          </>
+        )}
+
+        {type === "series" && (
+          <>
+            <rect x="210" y="58" width="118" height="68" rx="14" fill="rgba(15,23,42,0.95)" stroke="rgba(255,255,255,0.16)" />
+            <text x="269" y="83" textAnchor="middle" fill="white" fontSize="14">Campo serie</text>
+            <text x="269" y="104" textAnchor="middle" fill="#94a3b8" fontSize="12">misma corriente</text>
+            <AnimatedLine x1={106} y1={106} x2={210} y2={106} />
+            <AnimatedLine x1={328} y1={106} x2={385} y2={106} />
+            <AnimatedLine x1={487} y1={122} x2={106} y2={122} />
+          </>
+        )}
+
+        {type === "shunt" && (
+          <>
+            <rect x="210" y="34" width="118" height="50" rx="14" fill="rgba(15,23,42,0.95)" stroke="rgba(255,255,255,0.16)" />
+            <text x="269" y="63" textAnchor="middle" fill="white" fontSize="14">Campo shunt</text>
+            <AnimatedLine x1={106} y1={84} x2={210} y2={84} />
+            <AnimatedLine x1={328} y1={84} x2={487} y2={84} />
+            <AnimatedLine x1={106} y1={122} x2={385} y2={122} />
+            <AnimatedLine x1={487} y1={122} x2={106} y2={122} />
+          </>
+        )}
+
+        {type === "compound" && (
+          <>
+            <rect x="192" y="28" width="152" height="48" rx="14" fill="rgba(15,23,42,0.95)" stroke="rgba(255,255,255,0.16)" />
+            <text x="268" y="57" textAnchor="middle" fill="white" fontSize="14">Campo shunt</text>
+            <rect x="212" y="118" width="112" height="46" rx="14" fill="rgba(15,23,42,0.95)" stroke="rgba(255,255,255,0.16)" />
+            <text x="268" y="146" textAnchor="middle" fill="white" fontSize="14">Campo serie</text>
+            <AnimatedLine x1={106} y1={76} x2={192} y2={76} />
+            <AnimatedLine x1={344} y1={76} x2={487} y2={76} />
+            <AnimatedLine x1={106} y1={132} x2={212} y2={132} />
+            <AnimatedLine x1={324} y1={132} x2={385} y2={132} />
+            <AnimatedLine x1={487} y1={122} x2={106} y2={122} />
+          </>
+        )}
+
+        {type === "separatelyExcited" && (
+          <>
+            <rect x="188" y="28" width="160" height="50" rx="14" fill="rgba(15,23,42,0.95)" stroke="rgba(255,255,255,0.16)" />
+            <text x="268" y="57" textAnchor="middle" fill="white" fontSize="14">Campo independiente</text>
+            <rect x="188" y="152" width="160" height="40" rx="14" fill="rgba(15,23,42,0.95)" stroke="rgba(255,255,255,0.16)" />
+            <text x="268" y="176" textAnchor="middle" fill="#94a3b8" fontSize="12">Fuente de campo separada</text>
+            <AnimatedLine x1={106} y1={122} x2={385} y2={122} />
+            <AnimatedLine x1={487} y1={122} x2={106} y2={122} />
+            <AnimatedLine x1={188} y1={53} x2={168} y2={53} />
+            <AnimatedLine x1={348} y1={53} x2={368} y2={53} />
+          </>
+        )}
+
+        {type === "bldc" && (
+          <>
+            <rect x="170" y="52" width="162" height="76" rx="14" fill="rgba(15,23,42,0.95)" stroke="rgba(255,255,255,0.16)" />
+            <text x="251" y="80" textAnchor="middle" fill="white" fontSize="14">Controlador electrónico</text>
+            <text x="251" y="103" textAnchor="middle" fill="#94a3b8" fontSize="12">conmutación de fases</text>
+            <AnimatedLine x1={106} y1={91} x2={170} y2={91} />
+            <AnimatedLine x1={332} y1={80} x2={385} y2={80} />
+            <AnimatedLine x1={332} y1={95} x2={385} y2={95} />
+            <AnimatedLine x1={332} y1={110} x2={385} y2={110} />
+            <AnimatedLine x1={487} y1={122} x2={106} y2={122} />
+          </>
+        )}
+      </svg>
+    </div>
+  );
+}
+
+function MotorCrossSection({ type, speed, current, torque, field }) {
+  const duration = clamp(7 - speed / 900, 0.8, 6.5);
+  const fluxOpacity = clamp(field / 100, 0.35, 1);
+  const commutatorVisible = type !== "bldc";
+
+  const isBrushless = type === "bldc";
+  const showFieldCoils = ["series", "shunt", "compound", "separatelyExcited"].includes(type);
+  const showMagnets = type === "pmdc" || type === "bldc";
+
+  return (
+    <div className="rounded-3xl border border-white/10 bg-slate-950/70 p-4">
+      <div className="mb-3 flex items-center gap-2 text-sm text-slate-300">
+        <RotateCw className="h-4 w-4" />
+        <span>Mecanismo interno animado</span>
+      </div>
+      <svg viewBox="0 0 520 360" className="h-[360px] w-full">
+        <defs>
+          <radialGradient id="statorGlow" cx="50%" cy="50%" r="55%">
+            <stop offset="0%" stopColor="rgba(148,163,184,0.08)" />
+            <stop offset="100%" stopColor="rgba(15,23,42,0.92)" />
+          </radialGradient>
+        </defs>
+        <rect x="0" y="0" width="520" height="360" rx="22" fill="rgba(2,6,23,0.9)" />
+
+        <circle cx="260" cy="180" r="124" fill="url(#statorGlow)" stroke="rgba(255,255,255,0.14)" strokeWidth="2" />
+        <circle cx="260" cy="180" r="92" fill="rgba(30,41,59,0.88)" stroke="rgba(255,255,255,0.10)" strokeWidth="2" />
+
+        {showMagnets && (
+          <>
+            <rect x="211" y="40" width="98" height="30" rx="12" fill="rgba(59,130,246,0.18)" stroke="rgba(96,165,250,0.72)" />
+            <text x="260" y="60" textAnchor="middle" fill="white" fontSize="15" fontWeight="700">N</text>
+            <rect x="211" y="290" width="98" height="30" rx="12" fill="rgba(239,68,68,0.18)" stroke="rgba(248,113,113,0.72)" />
+            <text x="260" y="310" textAnchor="middle" fill="white" fontSize="15" fontWeight="700">S</text>
+          </>
+        )}
+
+        {showFieldCoils && (
+          <>
+            <g opacity={fluxOpacity}>
+              <rect x="73" y="132" width="58" height="96" rx="16" fill="rgba(16,185,129,0.15)" stroke="rgba(52,211,153,0.7)" />
+              <rect x="389" y="132" width="58" height="96" rx="16" fill="rgba(16,185,129,0.15)" stroke="rgba(52,211,153,0.7)" />
+              {Array.from({ length: 6 }).map((_, i) => (
+                <g key={i}>
+                  <path d={`M 84 ${145 + i * 13} C 97 ${135 + i * 13}, 108 ${155 + i * 13}, 120 ${145 + i * 13}`} fill="none" stroke="#34d399" strokeWidth="2" />
+                  <path d={`M 400 ${145 + i * 13} C 413 ${135 + i * 13}, 424 ${155 + i * 13}, 436 ${145 + i * 13}`} fill="none" stroke="#34d399" strokeWidth="2" />
+                </g>
+              ))}
+            </g>
+          </>
+        )}
+
+        <motion.g
+          animate={{ rotate: 360 }}
+          transition={{ repeat: Infinity, duration, ease: "linear" }}
+          style={{ transformOrigin: "260px 180px" }}
+        >
+          <circle cx="260" cy="180" r="56" fill="rgba(51,65,85,1)" stroke="rgba(255,255,255,0.14)" />
+          <rect x="252" y="112" width="16" height="136" rx="8" fill="rgba(148,163,184,0.92)" />
+          <rect x="192" y="172" width="136" height="16" rx="8" fill="rgba(148,163,184,0.92)" />
+          <circle cx="260" cy="180" r="13" fill="rgba(226,232,240,0.95)" />
+          <path d="M 234 144 Q 260 120 286 144" fill="none" stroke="#22d3ee" strokeWidth="4" strokeLinecap="round" />
+          <path d="M 286 216 Q 260 240 234 216" fill="none" stroke="#f59e0b" strokeWidth="4" strokeLinecap="round" />
+        </motion.g>
+
+        {commutatorVisible && (
+          <>
+            <rect x="238" y="255" width="44" height="22" rx="8" fill="rgba(251,191,36,0.22)" stroke="rgba(251,191,36,0.75)" />
+            <rect x="212" y="255" width="16" height="34" rx="6" fill="rgba(248,250,252,0.8)" />
+            <rect x="292" y="255" width="16" height="34" rx="6" fill="rgba(248,250,252,0.8)" />
+            <text x="260" y="304" textAnchor="middle" fill="#94a3b8" fontSize="12">Escobillas y conmutador</text>
+          </>
+        )}
+
+        {isBrushless && (
+          <>
+            <text x="260" y="301" textAnchor="middle" fill="#94a3b8" fontSize="12">Conmutación electrónica, sin escobillas</text>
+            {[0, 120, 240].map((angle, idx) => {
+              const p = polarToCartesian(260, 180, 112, angle);
+              return (
+                <g key={idx} opacity={0.9}>
+                  <circle cx={p.x} cy={p.y} r="22" fill="rgba(139,92,246,0.12)" stroke="rgba(167,139,250,0.75)" />
+                  <text x={p.x} y={p.y + 4} textAnchor="middle" fill="white" fontSize="12">F{idx + 1}</text>
+                </g>
+              );
+            })}
+          </>
+        )}
+
+        {[0, 180].map((angle, idx) => {
+          const start = polarToCartesian(260, 180, 118, angle + 15);
+          const end = polarToCartesian(260, 180, 118, angle + 165);
+          return (
+            <motion.path
+              key={idx}
+              d={`M ${start.x} ${start.y} Q 260 180 ${end.x} ${end.y}`}
+              fill="none"
+              stroke={idx === 0 ? "rgba(56,189,248,0.85)" : "rgba(248,113,113,0.85)"}
+              strokeWidth="3"
+              strokeDasharray="9 9"
+              animate={{ strokeDashoffset: [0, -18] }}
+              transition={{ repeat: Infinity, duration: 1.2, ease: "linear" }}
+              opacity={fluxOpacity}
+            />
+          );
+        })}
+
+        <text x="26" y="30" fill="white" fontSize="14" fontWeight="600">Vista transversal</text>
+        <text x="26" y="51" fill="#94a3b8" fontSize="12">Campo, rotor y sistema de conmutación</text>
+
+        <text x="25" y="330" fill="#cbd5e1" fontSize="12">Corriente: {current.toFixed(1)} A</text>
+        <text x="170" y="330" fill="#cbd5e1" fontSize="12">Par: {torque.toFixed(1)} N·m</text>
+        <text x="294" y="330" fill="#cbd5e1" fontSize="12">Campo: {field}%</text>
+        <text x="400" y="330" fill="#cbd5e1" fontSize="12">Velocidad: {speed.toFixed(0)} rpm</text>
+      </svg>
+    </div>
+  );
+}
+
+function ComparisonBars({ metrics, type }) {
+  const bars = [
+    {
+      label: "Par de arranque",
+      value:
+        type === "series"
+          ? 94
+          : type === "compound"
+            ? 78
+            : type === "shunt"
+              ? 56
+              : type === "bldc"
+                ? 72
+                : type === "separatelyExcited"
+                  ? 61
+                  : 64,
+    },
+    {
+      label: "Estabilidad de velocidad",
+      value:
+        type === "shunt"
+          ? 91
+          : type === "separatelyExcited"
+            ? 94
+            : type === "compound"
+              ? 74
+              : type === "pmdc"
+                ? 70
+                : type === "bldc"
+                  ? 96
+                  : 36,
+    },
+    {
+      label: "Facilidad de control",
+      value:
+        type === "bldc"
+          ? 95
+          : type === "separatelyExcited"
+            ? 90
+            : type === "shunt"
+              ? 78
+              : type === "pmdc"
+                ? 82
+                : type === "compound"
+                  ? 68
+                  : 42,
+    },
+    {
+      label: "Riesgo en vacío",
+      value:
+        type === "series"
+          ? 92
+          : type === "compound"
+            ? 45
+            : type === "pmdc"
+              ? 26
+              : type === "shunt"
+                ? 18
+                : type === "separatelyExcited"
+                  ? 20
+                  : 10,
+    },
+  ];
+
+  return (
+    <div className="rounded-3xl border border-white/10 bg-white/5 p-4">
+      <div className="mb-4 flex items-center gap-2 text-sm text-slate-300">
+        <SlidersHorizontal className="h-4 w-4" />
+        <span>Perfil comparativo del motor</span>
+      </div>
+      <div className="space-y-4">
+        {bars.map((bar) => (
+          <div key={bar.label}>
+            <div className="mb-1 flex items-center justify-between text-sm">
+              <span className="text-slate-200">{bar.label}</span>
+              <span className="text-slate-400">{bar.value}%</span>
+            </div>
+            <div className="h-3 overflow-hidden rounded-full bg-white/10">
+              <motion.div
+                className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-sky-500 to-violet-500"
+                initial={{ width: 0 }}
+                animate={{ width: `${bar.value}%` }}
+                transition={{ duration: 0.6 }}
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="mt-5 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+        <div className="rounded-2xl bg-slate-900/70 p-3">
+          <div className="text-slate-400">I armadura</div>
+          <div className="mt-1 text-lg font-semibold text-white">{metrics.current.toFixed(1)} A</div>
+        </div>
+        <div className="rounded-2xl bg-slate-900/70 p-3">
+          <div className="text-slate-400">Velocidad</div>
+          <div className="mt-1 text-lg font-semibold text-white">{metrics.speed.toFixed(0)} rpm</div>
+        </div>
+        <div className="rounded-2xl bg-slate-900/70 p-3">
+          <div className="text-slate-400">Par</div>
+          <div className="mt-1 text-lg font-semibold text-white">{metrics.torque.toFixed(1)} N·m</div>
+        </div>
+        <div className="rounded-2xl bg-slate-900/70 p-3">
+          <div className="text-slate-400">Eficiencia</div>
+          <div className="mt-1 text-lg font-semibold text-white">{metrics.eff.toFixed(0)}%</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MiniTheory({ selected }) {
+  const motor = motorTypes[selected];
+  return (
+    <div className="rounded-3xl border border-white/10 bg-white/5 p-5">
+      <div className="mb-4 flex items-center gap-2 text-sm text-slate-300">
+        <BookOpen className="h-4 w-4" />
+        <span>Cómo pensar este motor sin memorizarlo</span>
+      </div>
+      <div className="grid gap-4 md:grid-cols-3">
+        <div className="rounded-2xl bg-slate-900/70 p-4">
+          <div className="mb-2 text-xs uppercase tracking-[0.18em] text-slate-400">Idea base</div>
+          <p className="text-sm leading-6 text-slate-200">{motor.summary}</p>
+        </div>
+        <div className="rounded-2xl bg-slate-900/70 p-4">
+          <div className="mb-2 text-xs uppercase tracking-[0.18em] text-slate-400">Mecanismo</div>
+          <p className="text-sm leading-6 text-slate-200">{motor.mechanism}</p>
+        </div>
+        <div className="rounded-2xl bg-slate-900/70 p-4">
+          <div className="mb-2 text-xs uppercase tracking-[0.18em] text-slate-400">Conexión</div>
+          <p className="text-sm leading-6 text-slate-200">{motor.connection}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TimelineExplain({ selected, metrics, load }) {
+  const points = [
+    {
+      title: "1. Energización",
+      desc:
+        selected === "bldc"
+          ? "El controlador detecta posición y conmuta fases del estator."
+          : "La fuente entrega corriente al circuito de armadura y/o campo según el tipo de motor.",
+    },
+    {
+      title: "2. Formación del campo",
+      desc:
+        ["pmdc", "bldc"].includes(selected)
+          ? "El campo principal lo producen imanes permanentes."
+          : "Las bobinas de campo generan el flujo magnético que interactuará con el rotor.",
+    },
+    {
+      title: "3. Generación de par",
+      desc: `Con la carga actual (${load}%), el motor desarrolla aproximadamente ${metrics.torque.toFixed(1)} N·m de par.`,
+    },
+    {
+      title: "4. Estabilización",
+      desc: `El sistema se acomoda cerca de ${metrics.speed.toFixed(0)} rpm con ${metrics.current.toFixed(1)} A.`,
+    },
+  ];
+
+  return (
+    <div className="rounded-3xl border border-white/10 bg-white/5 p-5">
+      <div className="mb-4 flex items-center gap-2 text-sm text-slate-300">
+        <ArrowRightLeft className="h-4 w-4" />
+        <span>Secuencia de funcionamiento</span>
+      </div>
+      <div className="grid gap-4 md:grid-cols-4">
+        {points.map((point, idx) => (
+          <motion.div
+            key={point.title}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: idx * 0.08 }}
+            className="rounded-2xl bg-slate-900/70 p-4"
+          >
+            <div className="mb-2 text-sm font-semibold text-white">{point.title}</div>
+            <p className="text-sm leading-6 text-slate-300">{point.desc}</p>
+          </motion.div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function UsesAndWarnings({ selected, risk }) {
+  const motor = motorTypes[selected];
+  const warningMap = {
+    pmdc: "No exceder el voltaje nominal y vigilar el desgaste de escobillas en uso prolongado.",
+    series: "Nunca probarlo en vacío por tiempos largos: la velocidad puede elevarse peligrosamente.",
+    shunt: "Verificar bien la rama de campo; si el campo se pierde, la velocidad puede alterarse bastante.",
+    compound: "Revisar polaridad y sentido de los devanados para asegurar que el compuesto sea acumulativo cuando corresponda.",
+    separatelyExcited: "Controlar ambas fuentes: una mala regulación de campo cambia mucho el comportamiento del motor.",
+    bldc: "Depende del controlador electrónico; una conexión incorrecta de fases o sensores puede impedir el arranque correcto.",
+  };
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <div className="rounded-3xl border border-white/10 bg-white/5 p-5">
+        <div className="mb-4 flex items-center gap-2 text-sm text-slate-300">
+          <Settings className="h-4 w-4" />
+          <span>Usos típicos</span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {motor.uses.map((use) => (
+            <span
+              key={use}
+              className="rounded-full border border-cyan-400/20 bg-cyan-400/10 px-3 py-1 text-sm text-cyan-100"
+            >
+              {use}
+            </span>
+          ))}
+        </div>
+        <div className="mt-5 rounded-2xl bg-slate-900/70 p-4 text-sm leading-6 text-slate-300">
+          Este panel sirve para conectar la teoría con aplicaciones reales. No es solo memorizar: es entender por qué cada tipo de motor existe.
+        </div>
+      </div>
+      <div className="rounded-3xl border border-white/10 bg-white/5 p-5">
+        <div className="mb-4 flex items-center gap-2 text-sm text-slate-300">
+          <Info className="h-4 w-4" />
+          <span>Advertencia clave</span>
+        </div>
+        <div className="rounded-2xl border border-amber-400/20 bg-amber-400/10 p-4 text-sm leading-6 text-amber-50">
+          {warningMap[selected]}
+        </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          <div className="rounded-2xl bg-slate-900/70 p-3 text-sm">
+            <div className="text-slate-400">Riesgo actual</div>
+            <div className="mt-1 font-semibold text-white">{risk}</div>
+          </div>
+          <div className="rounded-2xl bg-slate-900/70 p-3 text-sm">
+            <div className="text-slate-400">Mantenimiento</div>
+            <div className="mt-1 font-semibold text-white">{selected === "bldc" ? "Bajo" : "Medio"}</div>
+          </div>
+          <div className="rounded-2xl bg-slate-900/70 p-3 text-sm">
+            <div className="text-slate-400">Clase</div>
+            <div className="mt-1 font-semibold text-white">{motor.short}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function MotoresDCInteractivos() {
+  const [selected, setSelected] = useState("series");
+  const [voltage, setVoltage] = useState(24);
+  const [load, setLoad] = useState(38);
+  const [field, setField] = useState(70);
+  const [autoplay, setAutoplay] = useState(true);
+  const [showTheory, setShowTheory] = useState(true);
+
+  useEffect(() => {
+    if (!autoplay) return;
+    const id = setInterval(() => {
+      setLoad((prev) => {
+        const next = prev + (Math.random() * 12 - 6);
+        return clamp(Math.round(next), 5, 95);
+      });
+    }, 2200);
+    return () => clearInterval(id);
+  }, [autoplay]);
+
+  const metrics = useMemo(
+    () => computeMetrics(selected, voltage, load, field),
+    [selected, voltage, load, field],
+  );
+
+  const motor = motorTypes[selected];
+
+  return (
+    <div className="min-h-screen bg-[radial-gradient(circle_at_top,rgba(14,165,233,0.15),transparent_26%),radial-gradient(circle_at_right,rgba(139,92,246,0.16),transparent_22%),linear-gradient(180deg,#020617_0%,#0f172a_100%)] text-white">
+      <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5 }}
+          className="overflow-hidden rounded-[32px] border border-white/10 bg-white/5 p-6 shadow-2xl backdrop-blur-xl sm:p-8"
+        >
+          <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
+            <div>
+              <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-cyan-400/20 bg-cyan-400/10 px-3 py-1 text-xs uppercase tracking-[0.24em] text-cyan-100">
+                <CircleDot className="h-3.5 w-3.5" />
+                Laboratorio visual de motores DC
+              </div>
+              <h1 className="max-w-4xl text-4xl font-semibold tracking-tight sm:text-5xl">
+                Motores de corriente continua <span className="bg-gradient-to-r from-cyan-300 via-sky-400 to-violet-400 bg-clip-text text-transparent">explicados con simulación</span>
+              </h1>
+              <p className="mt-4 max-w-3xl text-base leading-7 text-slate-300 sm:text-lg">
+                Explora cómo se conectan, qué ocurre dentro de cada motor y cómo cambian el par, la corriente y la velocidad en tiempo real.
+                La idea no es solo ver un dibujo: es entender por qué cada tipo de motor responde distinto.
+              </p>
+
+              <div className="mt-6 flex flex-wrap gap-3">
+                {Object.values(motorTypes).map((item) => (
+                  <button
+                    key={item.id}
+                    onClick={() => setSelected(item.id)}
+                    className={`rounded-2xl border px-4 py-3 text-left transition-all ${
+                      selected === item.id
+                        ? "border-cyan-300/60 bg-cyan-300/10 shadow-[0_0_0_1px_rgba(103,232,249,0.18)]"
+                        : "border-white/10 bg-white/5 hover:bg-white/10"
+                    }`}
+                  >
+                    <div className="text-sm font-medium text-white">{item.short}</div>
+                    <div className="mt-1 text-xs text-slate-400">{item.name}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-[28px] border border-white/10 bg-slate-950/60 p-5">
+              <div className="mb-4 flex items-center justify-between gap-3">
+                <div>
+                  <div className={`inline-flex rounded-full bg-gradient-to-r ${motor.color} px-3 py-1 text-xs font-semibold text-slate-950`}>
+                    {motor.short}
+                  </div>
+                  <h2 className="mt-3 text-2xl font-semibold text-white">{motor.name}</h2>
+                </div>
+                <div className="rounded-2xl border border-white/10 bg-white/5 p-3 text-right text-sm">
+                  <div className="text-slate-400">Modo auto carga</div>
+                  <button
+                    onClick={() => setAutoplay((v) => !v)}
+                    className={`mt-2 rounded-xl px-3 py-1.5 font-medium ${autoplay ? "bg-cyan-400/20 text-cyan-100" : "bg-slate-800 text-slate-300"}`}
+                  >
+                    {autoplay ? "Activo" : "Pausado"}
+                  </button>
+                </div>
+              </div>
+              <p className="text-sm leading-6 text-slate-300">{motor.summary}</p>
+
+              <div className="mt-5 space-y-4">
+                <div>
+                  <div className="mb-2 flex items-center justify-between text-sm text-slate-300">
+                    <span>Voltaje de alimentación</span>
+                    <span>{voltage} V</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="6"
+                    max="48"
+                    value={voltage}
+                    onChange={(e) => setVoltage(Number(e.target.value))}
+                    className="w-full"
+                  />
+                </div>
+                <div>
+                  <div className="mb-2 flex items-center justify-between text-sm text-slate-300">
+                    <span>Carga mecánica</span>
+                    <span>{load}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    value={load}
+                    onChange={(e) => setLoad(Number(e.target.value))}
+                    className="w-full"
+                  />
+                </div>
+                <div>
+                  <div className="mb-2 flex items-center justify-between text-sm text-slate-300">
+                    <span>Intensidad de campo</span>
+                    <span>{field}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="25"
+                    max="100"
+                    value={field}
+                    onChange={(e) => setField(Number(e.target.value))}
+                    className="w-full"
+                  />
+                </div>
+              </div>
+
+              <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-2xl bg-white/5 p-3">
+                  <div className="flex items-center gap-2 text-sm text-slate-400"><Zap className="h-4 w-4" /> Corriente</div>
+                  <div className="mt-1 text-xl font-semibold">{metrics.current.toFixed(1)} A</div>
+                </div>
+                <div className="rounded-2xl bg-white/5 p-3">
+                  <div className="flex items-center gap-2 text-sm text-slate-400"><Gauge className="h-4 w-4" /> Par</div>
+                  <div className="mt-1 text-xl font-semibold">{metrics.torque.toFixed(1)} N·m</div>
+                </div>
+                <div className="rounded-2xl bg-white/5 p-3">
+                  <div className="flex items-center gap-2 text-sm text-slate-400"><Wind className="h-4 w-4" /> Velocidad</div>
+                  <div className="mt-1 text-xl font-semibold">{metrics.speed.toFixed(0)} rpm</div>
+                </div>
+                <div className="rounded-2xl bg-white/5 p-3">
+                  <div className="flex items-center gap-2 text-sm text-slate-400"><Magnet className="h-4 w-4" /> Eficiencia</div>
+                  <div className="mt-1 text-xl font-semibold">{metrics.eff.toFixed(0)}%</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </motion.div>
+
+        <div className="mt-8 grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
+          <MotorCrossSection
+            type={selected}
+            speed={metrics.speed}
+            current={metrics.current}
+            torque={metrics.torque}
+            field={field}
+          />
+          <div className="space-y-6">
+            <GaugeRing value={metrics.speed} max={5200} label="Velocidad angular" suffix="rpm" icon={RotateCw} />
+            <GaugeRing value={metrics.torque} max={26} label="Par electromagnético" suffix="N·m" icon={Gauge} />
+            <GaugeRing value={metrics.current} max={12} label="Corriente de línea" suffix="A" icon={Zap} />
+          </div>
+        </div>
+
+        <div className="mt-6 grid gap-6 xl:grid-cols-[0.95fr_1.05fr]">
+          <ConnectionDiagram type={selected} currentLevel={metrics.current} voltage={voltage} />
+          <ComparisonBars metrics={metrics} type={selected} />
+        </div>
+
+        <div className="mt-6 flex items-center justify-between gap-3 rounded-3xl border border-white/10 bg-white/5 p-4">
+          <div>
+            <div className="text-sm text-slate-400">Modo de estudio</div>
+            <div className="text-lg font-semibold text-white">Resumen conceptual extendido</div>
+          </div>
+          <button
+            onClick={() => setShowTheory((v) => !v)}
+            className="rounded-2xl border border-white/10 bg-slate-900/70 px-4 py-2 text-sm font-medium text-slate-200 transition hover:bg-slate-800"
+          >
+            {showTheory ? "Ocultar" : "Mostrar"}
+          </button>
+        </div>
+
+        {showTheory && (
+          <div className="mt-6 space-y-6">
+            <MiniTheory selected={selected} />
+            <TimelineExplain selected={selected} metrics={metrics} load={load} />
+            <div className="rounded-3xl border border-white/10 bg-white/5 p-5">
+              <div className="mb-4 flex items-center gap-2 text-sm text-slate-300">
+                <BookOpen className="h-4 w-4" />
+                <span>Formas rápidas de memorizar</span>
+              </div>
+              <div className="grid gap-4 md:grid-cols-3">
+                {motor.formulas.map((formula, i) => (
+                  <div key={i} className="rounded-2xl bg-slate-900/70 p-4 text-sm leading-6 text-slate-200">
+                    {formula}
+                  </div>
+                ))}
+              </div>
+            </div>
+            <UsesAndWarnings selected={selected} risk={metrics.risk} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
